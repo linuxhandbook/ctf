@@ -36,7 +36,7 @@ python3 play.py
 
 If Docker needs root on your system, run `sudo python3 play.py` instead. Or add yourself to the `docker` group and skip `sudo` for good.
 
-On the first run, you pick a handle. Then choose a game from the menu, type `play` to enter the level and start with `cat hint.txt`.
+On the first run, you pick a handle. Then pick a game from the list. That opens the game's screen: the level you're on, every command, and a tip on how its levels start (in most games, `cat hint.txt`). Type `play` to enter the level, and `submit` the flag from the same screen.
 
 Flags look like `LHB{...}`. When you find one, type `exit` to leave the level and submit it:
 
@@ -54,7 +54,7 @@ You can quit whenever you like. Run `python3 play.py` again later and you contin
 | `submit LHB{...}` | Submit the flag for this level |
 | `leaderboard` | Top 10 for this game |
 | `restart` | Throw the level away and start it fresh |
-| `menu` | Back to the list of games |
+| `back` | Back to the list of games |
 | `quit` | Leave. Your progress is saved |
 
 ## Your handle, and why you might link an account

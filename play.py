@@ -18,8 +18,10 @@ import secrets
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,7 +50,8 @@ BACKEND_URL   = os.environ.get("CTF_BACKEND_URL", "https://ctf.linuxhandbook.com
 CTF_PAGE      = "https://linuxhandbook.com/ctf/"
 SECRET_HEADER = "X-Player-Secret"
 HANDLE_RE     = re.compile(r"^[A-Za-z0-9_-]{2,20}$")
-W             = 58   # box width
+W             = 64   # box width
+DEFAULT_TIP   = "Inside each level, start with cat hint.txt."
 
 secret = ""   # this computer's key, from ~/.ctf_user
 
@@ -73,14 +76,36 @@ ANSI_RE = re.compile(r'\033\[[0-9;]*m')
 def clear():
     print("\033[H\033[2J", end="", flush=True)
 
+def vis_len(text):
+    """Columns text takes in the terminal: ANSI codes take none, emoji and
+    other wide characters take two."""
+    n, prev = 0, 0
+    for ch in ANSI_RE.sub('', text):
+        if ch == '\ufe0f':          # emoji presentation: widens the one before
+            n, prev = n + (1 if prev == 1 else 0), 2
+            continue
+        if ch in '\u200d\ufe0e' or unicodedata.combining(ch):
+            continue
+        prev = 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
+        n += prev
+    return n
+
+def fit(text, width):
+    """Plain text padded to width columns, or cut with … if it's longer."""
+    if vis_len(text) > width:
+        while text and vis_len(text) > width - 1:
+            text = text[:-1]
+        text = text.rstrip() + '…'
+    return text + ' ' * (width - vis_len(text))
+
 def cx(text, width=W):
     """Center text in given visible width (ignores ANSI codes)."""
-    pad = max(0, width - len(ANSI_RE.sub('', text)))
+    pad = max(0, width - vis_len(text))
     left = pad // 2
     return ' ' * left + text + ' ' * (pad - left)
 
 def box_line(content, width=W):
-    pad = max(0, width - len(ANSI_RE.sub('', content)))
+    pad = max(0, width - vis_len(content))
     return f"  {BCYAN}║{RESET}{content}{' ' * pad}{BCYAN}║{RESET}"
 
 def box_top(width=W):
@@ -405,29 +430,18 @@ def show_leaderboard(ctf):
     if not users:
         rows.append(cx(f"{DIM}Nobody has scored yet. Be the first!{RESET}", w))
     for i, u in enumerate(users[:10], 1):
-        row = (f"  {medals.get(i, '  ')}{i:>2}   {u.get('handle', '?')[:15]:<15}  "
+        row = (f"  {medals.get(i, '  ')}{i:>2}   {fit(u.get('handle', '?'), 15)}  "
                f"{u.get('score', 0):>8}  {len(u.get('solvedLevels', [])):>6}  ")
         rows.append(f"{colors.get(i, WHITE)}{row}{RESET}")
     print()
     box(f"🏆  {ctf['title'].upper()}: TOP 10", rows, width=w)
     print(f"  {DIM}Full leaderboard: {ctf.get('page') or CTF_PAGE}{RESET}\n")
 
-# ── Playing a CTF ────────────────────────────────────────────
-def print_hud(ctf, n, handle):
-    clear()
-    print()
-    total = len(ctf["levels"])
-    box(f"◈  {ctf['title'].upper()} // LEVEL {n:02d} of {total:02d}  ◈", [
-        cx(f"{DIM}Playing as {BCYAN}{handle}{RESET}"),
-        "",
-        f"  {BCYAN}play{RESET}           {DIM}Enter the level ('exit' to come back){RESET}",
-        f"  {BCYAN}submit <FLAG>{RESET}  {DIM}Submit the flag you found{RESET}",
-        f"  {BCYAN}leaderboard{RESET}    {DIM}Top 10 for this CTF{RESET}",
-        f"  {BCYAN}restart{RESET}        {DIM}Reset this level to a fresh state{RESET}",
-        f"  {BCYAN}menu{RESET}           {DIM}Back to the list of CTFs{RESET}",
-        f"  {BCYAN}quit{RESET}           {DIM}Leave; your progress is saved{RESET}",
-    ])
-    print(f"  {DIM}Start with {BCYAN}play{DIM}, then {BCYAN}cat hint.txt{DIM} inside the level.{RESET}\n")
+# ── Menus ────────────────────────────────────────────────────
+# Two screens, the same for every CTF: the list of CTFs, then the CTF itself
+# (the level you're on and every command to play it).
+# Everything on them comes from the CTF's ctf.json on the server, so a new
+# CTF needs no change here.
 
 def print_victory(ctf, handle):
     clear()
@@ -436,139 +450,213 @@ def print_victory(ctf, handle):
         print(line)
     print()
     print(f"  {BGREEN}{'═' * W}{RESET}")
-    print(f"  {BGREEN}{BOLD}{'🎉  MISSION ACCOMPLISHED  🎉':^{W}}{RESET}")
-    print(f"  {BGREEN}{BOLD}{(ctf['title'].upper() + ' CLEARED'):^{W}}{RESET}")
+    print(f"  {cx(BGREEN + BOLD + '🎉  MISSION ACCOMPLISHED  🎉' + RESET)}")
+    print(f"  {cx(BGREEN + BOLD + ctf['title'].upper() + ' CLEARED' + RESET)}")
     print(f"  {BGREEN}{'═' * W}{RESET}\n")
     box("WELL PLAYED", [
         cx(f"{BYELLOW}{BOLD}{handle}{RESET}"),
         cx(f"{DIM}Your name is on the leaderboard:{RESET}"),
         cx(f"{BCYAN}{ctf.get('page') or CTF_PAGE}{RESET}"),
     ])
-    ask(f"\n  {DIM}Press {BCYAN}Enter{DIM} to go back to the menu...{RESET}")
+    ask(f"\n  {DIM}Press {BCYAN}Enter{DIM} to continue...{RESET}")
 
-def play_ctf(ctf, n, handle):
-    """Play from level n. Returns "menu" or "quit"."""
-    levels = ctf["levels"]
-    while n <= len(levels):
-        lvl = levels[n - 1]
-        if not ensure_image(lvl):
-            return "quit"
-        level = Level(ctf, lvl, handle)
-        if not level.running():
-            level.start()
-        prefetch(levels[n] if n < len(levels) else None)
-        print_hud(ctf, n, handle)
+def ctf_progress(me, c):
+    return me["progress"].get(c["id"], {"level": 1, "score": 0})
 
-        while True:
-            raw = ask(f"  {BMAGENTA}[{ctf['id'][:3].upper()}:L{n:02d}]{RESET}{BCYAN}▶ {RESET}")
-            if raw is None or raw.lower() in ("quit", "exit", "q"):
-                level.stop()
+def ctf_status(c, p):
+    """(color, text) describing where the player is in a CTF."""
+    total = len(c["levels"])
+    if p.get("locked"):
+        return BYELLOW, "🔒 " + ("members" if c["access"] == "members" else "paid members")
+    if p["level"] > total:
+        return BGREEN, f"★ cleared · {p['score']} pts"
+    if p["level"] > 1:
+        return BCYAN, f"level {p['level']}/{total} · {p['score']} pts"
+    return DIM, f"new · {total} levels"
+
+def pick_command(allowed, usage):
+    """Ask until the answer is one of `allowed` (lowercased) or None."""
+    print()
+    while True:   # re-ask without redrawing, so the hint stays visible
+        choice = ask(f"  {BMAGENTA}▶{RESET}  ")
+        if choice is None:
+            return None
+        if choice.lower() in allowed:
+            return choice.lower()
+        if choice:
+            print(f"  {BYELLOW}▸{RESET}  {usage}\n")
+
+def press_enter():
+    ask(f"  {DIM}Press {BCYAN}Enter{DIM}...{RESET}")
+
+def link_from_menu(me):
+    if me["member"]:
+        good("This handle is already linked. Linking again refreshes your membership status.")
+    state, _ = link_account()
+    if state == "linked":
+        good("Linked! You can now sign in with this handle on any computer.")
+    elif state != "cancelled":
+        fail("Linking didn't finish.")
+    press_enter()
+
+def draw_ctf(c, me, p):
+    """The CTF's screen: which level you're on and the commands to play it.
+    Level topics stay hidden, so the screen doesn't give away what's next.
+    Returns the commands on offer, as names."""
+    total = len(c["levels"])
+    current, score = p["level"], p.get("score", 0)
+    locked, cleared = p.get("locked"), current > total
+
+    if cleared:
+        title = f"◈  {c['title'].upper()} // CLEARED  ◈"
+        status = f"{BGREEN}★ All {total} levels cleared · {score} pts{RESET}"
+    else:
+        title = f"◈  {c['title'].upper()} // LEVEL {current:02d} of {total:02d}  ◈"
+        status = f"{DIM}Playing as {BCYAN}{me['handle']}{DIM} · {score} pts{RESET}"
+    lines = [cx(status), ""]
+    if locked:
+        lines += [f"  {BYELLOW}{row}{RESET}" for row in textwrap.wrap(f"🔒 {locked}", W - 5)] + [""]
+
+    commands = []
+    if locked:
+        commands.append(("link", "Link your Linux Handbook account"))
+    elif not cleared:
+        commands += [("play", f"Enter level {current} ('exit' to come back here)"),
+                     ("submit <FLAG>", f"Submit the flag for level {current}"),
+                     ("restart", f"Reset level {current} to a fresh state")]
+    commands += [("leaderboard", f"Top 10 for {c['title']}"),
+                 ("back", "Back to the list of CTFs"),
+                 ("quit", "Leave; your progress is saved")]
+    lines += [f"  {BCYAN}{cmd:<13}{RESET}  {DIM}{fit(what, W - 19)}{RESET}" for cmd, what in commands]
+
+    print_boot()
+    box(title, lines)
+    if not cleared and not locked:
+        for i, row in enumerate(textwrap.wrap(c.get("tip") or DEFAULT_TIP, W - 5)):
+            print(f"  {DIM}{'Tip: ' if i == 0 else '     '}{row}{RESET}")
+    return [cmd.split()[0] for cmd, _ in commands]
+
+def submit_flag(c, n, flag):
+    """Submit a flag for level n. Returns the next level if it was right."""
+    print(f"\n  {DIM}Checking...{RESET}", end="", flush=True)
+    status, res = api("POST", f"/api/ctfs/{c['id']}/submit", {"flag": flag})
+    if status == 200 and res.get("correct"):
+        print(f"\r  {BGREEN}✔  Flag accepted! Level {n} cleared.{RESET}\n")
+        time.sleep(0.8)
+        return res["level"]
+    if status == 200:
+        print(f"\r  {BRED}✘  Not the flag. Keep digging.{RESET}")
+        if res.get("note"):
+            print(f"  {DIM}({res['note']}){RESET}")
+        print()
+    elif status == 429:
+        print(f"\r  {BYELLOW}▸  Too many tries. Wait a few seconds.{RESET}\n")
+    else:
+        print(f"\r  {BRED}▸{RESET}  {error_message(status, res)}\n")
+    return None
+
+def play_ctf(c):
+    """One CTF's screen, where it's played. Returns "back" or "quit"."""
+    levels = c["levels"]
+    redraw = True
+    while True:
+        if redraw:
+            me, _ = get_me()
+            if me is None:
                 return "quit"
-            cmd = raw.lower()
-            if not cmd:
+            p = ctf_progress(me, c)
+            n = p["level"]
+            playable = n <= len(levels) and not p.get("locked")
+            level = Level(c, levels[n - 1], me["handle"]) if playable else None
+            if level:   # have this level's image ready by the time they type play
+                prefetch(level.lvl)
+            names = draw_ctf(c, me, p)
+            print()
+            redraw = False
+
+        prompt = f"[{c['id'][:3].upper()}:L{n:02d}]" if level else ""
+        raw = ask(f"  {BMAGENTA}{prompt}{RESET}{BCYAN}▶ {RESET}")
+        cmd = (raw or "").lower().split(" ")[0]
+        if raw is None or cmd in ("quit", "exit", "q"):
+            if level:
+                level.stop()
+            return "quit"
+        if not cmd:
+            continue
+        if cmd in ("back", "menu", "b"):
+            if level:
+                level.stop()
+            return "back"
+        if cmd == "help":
+            redraw = True
+        elif cmd == "leaderboard":
+            show_leaderboard(c)
+        elif cmd == "link" and "link" in names:
+            link_from_menu(me)
+            redraw = True
+        elif cmd in ("play", "restart") and level:
+            if not ensure_image(level.lvl):
                 continue
-            if cmd in ("play", "restart"):
+            if cmd == "restart" or not level.running():
                 if cmd == "restart":
                     say(f"Resetting level {n}...")
-                    level.start()
-                print(f"\n  {DIM}Launching shell. Type {BCYAN}exit{DIM} to come back here.{RESET}\n")
-                level.shell()
-                ask(f"\n  {BGREEN}Got the flag? Copy it first!{RESET} {DIM}Press {BCYAN}Enter{DIM} for the menu...{RESET}")
-                print_hud(ctf, n, handle)
-            elif cmd == "submit" or cmd.startswith("submit "):
-                flag = raw[7:].strip()
-                if not flag:
-                    print(f"\n  {BRED}▸{RESET}  Usage: {BCYAN}submit LHB{{...}}{RESET}\n")
-                    continue
-                print(f"\n  {DIM}Checking...{RESET}", end="", flush=True)
-                status, res = api("POST", f"/api/ctfs/{ctf['id']}/submit", {"flag": flag})
-                if status == 200 and res.get("correct"):
-                    print(f"\r  {BGREEN}✔  Flag accepted! Level {n} cleared.{RESET}\n")
-                    level.remove()
-                    time.sleep(0.8)
-                    n = res["level"]
-                    break
-                if status == 200:
-                    print(f"\r  {BRED}✘  Not the flag. Keep digging.{RESET}")
-                    if res.get("note"):
-                        print(f"  {DIM}({res['note']}){RESET}")
-                    print()
-                elif status == 429:
-                    print(f"\r  {BYELLOW}▸  Too many tries. Wait a few seconds.{RESET}\n")
-                else:
-                    print(f"\r  {BRED}▸{RESET}  {error_message(status, res)}\n")
-            elif cmd == "leaderboard":
-                show_leaderboard(ctf)
-            elif cmd == "help":
-                print_hud(ctf, n, handle)
-            elif cmd == "menu":
-                level.stop()
-                return "menu"
-            else:
-                print(f"\n  {BRED}▸{RESET}  Unknown command. Type {BCYAN}help{RESET} to see them.\n")
+                level.start()
+            if n < len(levels):
+                prefetch(levels[n])   # the next level, while this one is played
+            print(f"\n  {DIM}Launching shell. Type {BCYAN}exit{DIM} to come back here.{RESET}\n")
+            level.shell()
+            ask(f"\n  {BGREEN}Got the flag? Copy it first!{RESET} {DIM}Press {BCYAN}Enter{DIM}, "
+                f"then {BCYAN}submit <FLAG>{DIM}...{RESET}")
+            redraw = True
+        elif cmd == "submit" and level:
+            flag = raw.strip()[6:].strip()
+            if not flag:
+                print(f"\n  {BRED}▸{RESET}  Usage: {BCYAN}submit LHB{{...}}{RESET}\n")
+                continue
+            nxt = submit_flag(c, n, flag)
+            if nxt:
+                level.remove()
+                if nxt > len(levels):
+                    print_victory(c, me["handle"])
+                redraw = True
+        else:
+            print(f"\n  {BRED}▸{RESET}  Type " + ", ".join(f"{BCYAN}{x}{RESET}" for x in names)
+                  + f", or {BCYAN}help{RESET} to redraw.\n")
 
-    print_victory(ctf, handle)
-    return "menu"
-
-# ── CTF menu ─────────────────────────────────────────────────
 def menu(ctfs):
+    """The list of CTFs. Picking one opens its screen."""
+    title_w, status_w = W - 34, 24   # "  10  <title>  <status>  "
     while True:
         me, status = get_me()
         if me is None:
             return
-        print_boot()
         account = (f"{BGREEN}linked to Linux Handbook{RESET}" if me["member"]
                    else f"{DIM}not linked (type {BCYAN}link{DIM}){RESET}")
         lines = [f"  Handle: {BCYAN}{BOLD}{me['handle']}{RESET}   {account}", ""]
         for i, c in enumerate(ctfs, 1):
-            p = me["progress"].get(c["id"], {"level": 1, "score": 0})
-            total = len(c["levels"])
-            if p.get("locked"):
-                state = f"{BYELLOW}🔒 {'members' if c['access'] == 'members' else 'paid members'}{RESET}"
-            elif p["level"] > total:
-                state = f"{BGREEN}★ cleared, {p['score']} pts{RESET}"
-            elif p["level"] > 1:
-                state = f"{DIM}level {p['level']}/{total}, {p['score']} pts{RESET}"
-            else:
-                state = f"{DIM}{total} levels{RESET}"
-            lines.append(f"  {BCYAN}{i}{RESET}  {c['title']:<24} {state}")
-        box("🏴  CAPTURE THE FLAG", lines)
-        print(f"  {DIM}Type a number to play, {BCYAN}link{DIM} to link your account, or {BCYAN}quit{DIM}.{RESET}")
-        print(f"  {DIM}About the games: {CTF_PAGE}{RESET}")
+            color, state = ctf_status(c, ctf_progress(me, c))
+            lines.append(f"  {BCYAN}{i:>2}{RESET}  {BOLD}{fit(c['title'], title_w)}{RESET}"
+                         f"  {color}{fit(state, status_w)}{RESET}")
+            if c.get("summary"):
+                lines.append(f"      {DIM}{fit(c['summary'], W - 8)}{RESET}")
+            lines.append("")
+        lines.pop()
 
-        print()
-        while True:   # re-ask without redrawing, so the hint stays visible
-            choice = ask(f"  {BMAGENTA}▶{RESET}  ")
-            if choice is None or choice.lower() in ("quit", "exit", "q", "link") or (
-                    choice.isdigit() and 1 <= int(choice) <= len(ctfs)):
-                break
-            if choice:
-                numbers = "1" if len(ctfs) == 1 else f"1 to {len(ctfs)}"
-                print(f"  {BYELLOW}▸{RESET}  Type {BCYAN}{numbers}{RESET} to play, "
-                      f"{BCYAN}link{RESET} or {BCYAN}quit{RESET}.\n")
-        if choice is None or choice.lower() in ("quit", "exit", "q"):
+        print_boot()
+        box("🏴  CAPTURE THE FLAG", lines)
+        numbers = "1" if len(ctfs) == 1 else f"1 to {len(ctfs)}"
+        print(f"  {DIM}Type a number ({BCYAN}{numbers}{DIM}) to open a CTF, {BCYAN}link{DIM} to link your account,{RESET}")
+        print(f"  {DIM}or {BCYAN}quit{DIM}. About the games: {CTF_PAGE}{RESET}")
+
+        allowed = {str(i) for i in range(1, len(ctfs) + 1)} | {"link", "quit", "exit", "q"}
+        choice = pick_command(allowed, f"Type {BCYAN}{numbers}{RESET} to open a CTF, "
+                                       f"{BCYAN}link{RESET} or {BCYAN}quit{RESET}.")
+        if choice in (None, "quit", "exit", "q"):
             return
-        if choice.lower() == "link":
-            if me["member"]:
-                good("This handle is already linked. Linking again refreshes your membership status.")
-            state, _ = link_account()
-            if state == "linked":
-                good("Linked! You can now sign in with this handle on any computer.")
-            elif state not in ("cancelled",):
-                fail("Linking didn't finish.")
-            ask(f"  {DIM}Press {BCYAN}Enter{DIM}...{RESET}")
+        if choice == "link":
+            link_from_menu(me)
             continue
-        c = ctfs[int(choice) - 1]
-        p = me["progress"].get(c["id"], {"level": 1})
-        if p.get("locked"):
-            fail(p["locked"])
-            ask(f"  {DIM}Press {BCYAN}Enter{DIM}...{RESET}")
-            continue
-        if p["level"] > len(c["levels"]):
-            show_leaderboard(c)
-            ask(f"  {DIM}You've cleared this one. Press {BCYAN}Enter{DIM}...{RESET}")
-            continue
-        if play_ctf(c, p["level"], me["handle"]) == "quit":
+        if play_ctf(ctfs[int(choice) - 1]) == "quit":
             return
 
 # ── Main ─────────────────────────────────────────────────────
